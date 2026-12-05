@@ -362,7 +362,7 @@
       </thead>
       <tbody id="summaryTbody"></tbody>
     </table>
-    <button type="button" class="excel-btn" id="exportExcelBtn">📥 엑셀(CSV) 다운로드</button>
+    <button type="button" class="excel-btn" id="exportExcelBtn">📥 엑셀(.xlsx) 다운로드</button>
     <button type="button" class="wipe-btn" id="wipeDataBtn">판매 집계 초기화</button>
     <div class="order-log">
       <div class="order-log-title">최근 결제 내역</div>
@@ -590,37 +590,180 @@ document.getElementById("exportExcelBtn").addEventListener("click", () => {
     });
   });
 
-  const csvRows = [];
-  csvRows.push(["[GOGOHAWK MD 항목별 판매 집계]"]);
-  csvRows.push(["번호", "품목명", "단가", "판매수량", "매출액"]);
+  const s1Rows = [
+    ["번호", "품목명", "단가", "판매수량", "매출액"]
+  ];
   ITEMS.forEach(item => {
     const t = tally[item.id];
     sumQty += t.qty;
-    csvRows.push([item.id, item.name, item.price, t.qty, t.amt]);
+    s1Rows.push([item.id, item.name, item.price, t.qty, t.amt]);
   });
-  csvRows.push(["합계", "", "", sumQty, grandTotal]);
-  csvRows.push([]);
-  csvRows.push(["[건별 거래 내역]"]);
-  csvRows.push(["주문번호", "시각", "결제수단", "품목내역", "합계금액"]);
+  s1Rows.push(["합계", "", "", sumQty, grandTotal]);
+
+  const s2Rows = [
+    ["주문번호", "시각", "품목내역", "합계금액"]
+  ];
   orders.forEach((o, i) => {
     const desc = o.items.map(it => `${it.name} x${it.qty}`).join(" / ");
-    csvRows.push([i + 1, o.time, o.method, desc, o.total]);
+    s2Rows.push([i + 1, o.time, desc, o.total]);
   });
 
-  const escape = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const csvContent = "﻿" + csvRows.map(r => r.map(escape).join(",")).join("\n");
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+  function xmlEsc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function colName(n) {
+    let s = "";
+    while (n >= 0) { s = String.fromCharCode((n % 26) + 65) + s; n = Math.floor(n / 26) - 1; }
+    return s;
+  }
+  function buildSheetXml(rows) {
+    let body = "";
+    rows.forEach((r, rIdx) => {
+      body += `<row r="${rIdx + 1}">`;
+      r.forEach((val, cIdx) => {
+        const ref = colName(cIdx) + (rIdx + 1);
+        if (typeof val === "number") {
+          body += `<c r="${ref}"><v>${val}</v></c>`;
+        } else {
+          body += `<c r="${ref}" t="inlineStr"><is><t>${xmlEsc(val)}</t></is></c>`;
+        }
+      });
+      body += "</row>";
+    });
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+  }
+
+  const files = [
+    {
+      name: "[Content_Types].xml",
+      data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+        `<Default Extension="xml" ContentType="application/xml"/>` +
+        `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+        `<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
+        `</Types>`
+    },
+    {
+      name: "_rels/.rels",
+      data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+        `</Relationships>`
+    },
+    {
+      name: "xl/workbook.xml",
+      data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+        `<sheets>` +
+        `<sheet name="총 집계" sheetId="1" r:id="rId1"/>` +
+        `<sheet name="세부 결제내역" sheetId="2" r:id="rId2"/>` +
+        `</sheets></workbook>`
+    },
+    {
+      name: "xl/_rels/workbook.xml.rels",
+      data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
+        `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>` +
+        `</Relationships>`
+    },
+    { name: "xl/worksheets/sheet1.xml", data: buildSheetXml(s1Rows) },
+    { name: "xl/worksheets/sheet2.xml", data: buildSheetXml(s2Rows) }
+  ];
+
+  // Minimal ZIP (store, method 0) with CRC32
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  const enc = new TextEncoder();
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  files.forEach(f => {
+    const nameBytes = enc.encode(f.name);
+    const dataBytes = enc.encode(f.data);
+    const crc = crc32(dataBytes);
+
+    const lh = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(lh.buffer);
+    lv.setUint32(0, 0x04034B50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0x5421, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    lh.set(nameBytes, 30);
+
+    const ch = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(ch.buffer);
+    cv.setUint32(0, 0x02014B50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0x5421, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, dataBytes.length, true);
+    cv.setUint32(24, dataBytes.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    ch.set(nameBytes, 46);
+
+    localParts.push(lh, dataBytes);
+    centralParts.push(ch);
+    offset += lh.length + dataBytes.length;
+  });
+
+  const centralSize = centralParts.reduce((a, b) => a + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054B50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, files.length, true);
+  ev.setUint16(10, files.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  const blob = new Blob([...localParts, ...centralParts, eocd], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   const now = new Date();
   const stamp = now.toISOString().slice(0, 10).replace(/-/g, "");
   a.href = url;
-  a.download = `gogohawk_md_sales_${stamp}.csv`;
+  a.download = `gogohawk_md_sales_${stamp}.xlsx`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  showToast("📥 엑셀(CSV) 파일 저장 완료!");
+  showToast("📥 엑셀(.xlsx) 저장 완료!");
 });
 
 renderGrid();
